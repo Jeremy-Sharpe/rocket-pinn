@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ROCKET PINN — Flight State Estimator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@300;400;600;700&family=Share+Tech+Mono&family=Barlow:wght@300;400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  --bg-deep: #06060c;
+  --bg-panel: #0b0b16;
+  --bg-panel-hover: #0f0f1e;
+  --border: #1a1a2e;
+  --border-glow: #1e2a4a;
+  --cyan: #00e8ff;
+  --cyan-dim: #00708a;
+  --cyan-glow: rgba(0, 232, 255, 0.15);
+  --amber: #ffb800;
+  --amber-dim: #8a6300;
+  --truth: #c0c0cc;
+  --baro-blue: #4488ff;
+  --gps-orange: #ff7733;
+  --loss-total: #ff3366;
+  --loss-data: #00ff88;
+  --loss-physics: #aa66ff;
+  --text: #b8b8c8;
+  --text-dim: #5a5a6e;
+  --text-bright: #e8e8f0;
+  --font-display: 'Chakra Petch', sans-serif;
+  --font-mono: 'Share Tech Mono', monospace;
+  --font-body: 'Barlow', sans-serif;
+}
+
+html { font-size: 15px; }
+
+body {
+  background: var(--bg-deep);
+  color: var(--text);
+  font-family: var(--font-body);
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ── Scanline overlay ── */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.03) 2px,
+    rgba(0, 0, 0, 0.03) 4px
+  );
+}
+
+/* ── Grid background ── */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(rgba(0, 232, 255, 0.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 232, 255, 0.018) 1px, transparent 1px);
+  background-size: 60px 60px;
+}
+
+.app {
+  position: relative;
+  z-index: 1;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 4rem;
+}
+
+/* ── Loading state ── */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: var(--bg-deep);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  transition: opacity 0.6s ease, visibility 0.6s ease;
+}
+.loading-screen.hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+.loading-screen .spinner {
+  width: 40px;
+  height: 40px;
+  border: 2px solid var(--border);
+  border-top-color: var(--cyan);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.loading-screen p {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--cyan-dim);
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Panel base ── */
+.panel {
+  position: relative;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  padding: 1.5rem;
+  opacity: 0;
+  transform: translateY(12px);
+  animation: panelIn 0.5s ease forwards;
+}
+.panel::before,
+.panel::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: var(--cyan-dim);
+  border-style: solid;
+  pointer-events: none;
+  transition: border-color 0.3s ease;
+}
+.panel::before {
+  top: -1px; left: -1px;
+  border-width: 1px 0 0 1px;
+}
+.panel::after {
+  bottom: -1px; right: -1px;
+  border-width: 0 1px 1px 0;
+}
+.panel:hover::before,
+.panel:hover::after {
+  border-color: var(--cyan);
+}
+
+@keyframes panelIn {
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Hero ── */
+.hero {
+  text-align: center;
+  padding: 3rem 2rem 2.5rem;
+  margin-bottom: 1.5rem;
+  background:
+    linear-gradient(180deg, rgba(0, 232, 255, 0.04) 0%, transparent 60%),
+    var(--bg-panel);
+  animation-delay: 0s;
+}
+.hero-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 0.25em;
+  text-transform: uppercase;
+  color: var(--cyan-dim);
+  margin-bottom: 1.2rem;
+}
+.hero-tag .dot {
+  width: 6px;
+  height: 6px;
+  background: var(--cyan);
+  border-radius: 50%;
+  animation: pulse 2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 4px var(--cyan); }
+  50% { opacity: 0.3; box-shadow: none; }
+}
+.hero h1 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 3rem;
+  letter-spacing: 0.12em;
+  color: var(--text-bright);
+  line-height: 1;
+  margin-bottom: 0.6rem;
+}
+.hero h1 span {
+  color: var(--cyan);
+  text-shadow: 0 0 30px rgba(0, 232, 255, 0.3);
+}
+.hero .subtitle {
+  font-family: var(--font-body);
+  font-weight: 300;
+  font-size: 1rem;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+}
+
+/* ── Metrics row ── */
+.metrics-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+.metric-card {
+  padding: 1.2rem 1rem;
+  text-align: center;
+  animation-delay: calc(var(--i) * 0.08s);
+}
+.metric-card .label {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-bottom: 0.5rem;
+}
+.metric-card .value {
+  font-family: var(--font-mono);
+  font-size: 1.6rem;
+  font-weight: 400;
+  color: var(--text-bright);
+  line-height: 1;
+}
+.metric-card .unit {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  margin-left: 0.15rem;
+}
+.metric-card.highlight .value {
+  color: var(--cyan);
+  text-shadow: 0 0 20px rgba(0, 232, 255, 0.25);
+}
+.metric-card.amber .value {
+  color: var(--amber);
+}
+
+/* ── Chart containers ── */
+.chart-panel {
+  margin-bottom: 1.5rem;
+  padding: 1.5rem;
+}
+.chart-panel .chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+.chart-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 0.85rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.chart-title::before {
+  content: '◆';
+  margin-right: 0.5rem;
+  color: var(--cyan-dim);
+  font-size: 0.5rem;
+  vertical-align: middle;
+}
+.chart-subtitle {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  color: var(--text-dim);
+  letter-spacing: 0.1em;
+}
+.chart-wrapper {
+  position: relative;
+  width: 100%;
+}
+.chart-wrapper.main { height: 420px; }
+.chart-wrapper.secondary { height: 280px; }
+.chart-wrapper.training { height: 260px; }
+
+.charts-secondary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5rem;
+  margin-bottom: 1.5rem;
+}
+.charts-secondary .panel {
+  padding: 1.5rem;
+}
+
+/* ── Custom legend ── */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  justify-content: center;
+  margin-top: 0.8rem;
+}
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 0.2rem 0.4rem;
+  border-radius: 2px;
+  transition: all 0.2s ease;
+  user-select: none;
+}
+.legend-item:hover {
+  color: var(--text);
+  background: rgba(255,255,255,0.03);
+}
+.legend-item.inactive {
+  opacity: 0.3;
+}
+.legend-swatch {
+  width: 16px;
+  height: 3px;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+.legend-swatch.dashed {
+  background: repeating-linear-gradient(
+    90deg,
+    currentColor 0 6px,
+    transparent 6px 10px
+  );
+  height: 2px;
+}
+.legend-swatch.dots {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  opacity: 0.7;
+}
+
+/* ── Flight info panel ── */
+.flight-info {
+  padding: 1.5rem 2rem;
+}
+.flight-info .info-header {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 0.8rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text);
+  margin-bottom: 1rem;
+}
+.flight-info .info-header::before {
+  content: '◆';
+  margin-right: 0.5rem;
+  color: var(--cyan-dim);
+  font-size: 0.5rem;
+  vertical-align: middle;
+}
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.8rem 2rem;
+}
+.info-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid rgba(255,255,255,0.03);
+}
+.info-item .info-label {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.info-item .info-value {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+/* ── Footer ── */
+.footer {
+  text-align: center;
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+.footer p {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  color: var(--text-dim);
+  letter-spacing: 0.15em;
+}
+
+/* ── Responsive ── */
+@media (max-width: 900px) {
+  .metrics-row { grid-template-columns: repeat(3, 1fr); }
+  .charts-secondary { grid-template-columns: 1fr; }
+  .hero h1 { font-size: 2rem; }
+}
+@media (max-width: 600px) {
+  .metrics-row { grid-template-columns: repeat(2, 1fr); }
+  .app { padding: 1rem; }
+  .chart-wrapper.main { height: 300px; }
+}
+</style>
+</head>
+<body>
+
+<div class="loading-screen" id="loadingScreen">
+  <div class="spinner"></div>
+  <p>Acquiring telemetry data</p>
+</div>
+
+<div class="app" id="app" style="visibility: hidden;">
+
+  <!-- Hero -->
+  <div class="panel hero" style="--i:0;">
+    <div class="hero-tag"><span class="dot"></span> Telemetry Active</div>
+    <h1>ROCKET <span>PINN</span></h1>
+    <p class="subtitle">Physics-Informed Neural Network for Rocket Flight State Estimation</p>
+  </div>
+
+  <!-- Metrics -->
+  <div class="metrics-row" id="metricsRow"></div>
+
+  <!-- Main altitude chart -->
+  <div class="panel chart-panel" style="animation-delay: 0.4s;">
+    <div class="chart-header">
+      <span class="chart-title">Altitude Profile</span>
+      <span class="chart-subtitle" id="altSubtitle"></span>
+    </div>
+    <div class="chart-wrapper main">
+      <canvas id="altChart"></canvas>
+    </div>
+    <div class="legend" id="altLegend"></div>
+  </div>
+
+  <!-- Secondary charts -->
+  <div class="charts-secondary">
+    <div class="panel" style="animation-delay: 0.5s;">
+      <div class="chart-header">
+        <span class="chart-title">Velocity Profile</span>
+      </div>
+      <div class="chart-wrapper secondary">
+        <canvas id="velChart"></canvas>
+      </div>
+    </div>
+    <div class="panel" style="animation-delay: 0.55s;">
+      <div class="chart-header">
+        <span class="chart-title">Acceleration Profile</span>
+      </div>
+      <div class="chart-wrapper secondary">
+        <canvas id="accelChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Training convergence -->
+  <div class="panel chart-panel" style="animation-delay: 0.6s;">
+    <div class="chart-header">
+      <span class="chart-title">Training Convergence</span>
+      <span class="chart-subtitle">Adam → L-BFGS optimization</span>
+    </div>
+    <div class="chart-wrapper training">
+      <canvas id="lossChart"></canvas>
+    </div>
+  </div>
+
+  <!-- Flight info -->
+  <div class="panel flight-info" style="animation-delay: 0.65s;" id="flightInfo"></div>
+
+  <!-- Footer -->
+  <div class="footer">
+    <p>Physics-Informed Neural Network &middot; PyTorch &middot; RK4 Simulation &middot; Extended Kalman Filter Baseline</p>
+  </div>
+</div>
+
+<script>
+// ── Chart.js global defaults ──
+Chart.defaults.color = '#5a5a6e';
+Chart.defaults.borderColor = 'rgba(255,255,255,0.04)';
+Chart.defaults.font.family = "'Share Tech Mono', monospace";
+Chart.defaults.font.size = 11;
+Chart.defaults.plugins.legend.display = false;
+Chart.defaults.animation.duration = 1200;
+Chart.defaults.animation.easing = 'easeOutQuart';
+
+const COLORS = {
+  cyan: '#00e8ff',
+  cyanDim: 'rgba(0, 232, 255, 0.4)',
+  amber: '#ffb800',
+  amberDim: 'rgba(255, 184, 0, 0.4)',
+  truth: '#c0c0cc',
+  truthDim: 'rgba(192, 192, 204, 0.5)',
+  baroBlue: 'rgba(68, 136, 255, 0.25)',
+  baroBlueHover: 'rgba(68, 136, 255, 0.6)',
+  gpsOrange: 'rgba(255, 119, 51, 0.5)',
+  gpsOrangeHover: 'rgba(255, 119, 51, 0.9)',
+  accelDots: 'rgba(170, 102, 255, 0.2)',
+  lossTotal: '#ff3366',
+  lossData: '#00ff88',
+  lossPhysics: '#aa66ff',
+};
+
+// ── Utility: subsample array of {x,y} for performance ──
+function subsample(data, maxPoints) {
+  if (data.length <= maxPoints) return data;
+  const step = Math.ceil(data.length / maxPoints);
+  return data.filter((_, i) => i % step === 0);
+}
+
+// ── Utility: zip two arrays into [{x, y}] ──
+function zip(xs, ys) {
+  return xs.map((x, i) => ({ x, y: ys[i] }));
+}
+
+// ── Utility: animated counter ──
+function animateValue(el, target, decimals = 0, duration = 1200) {
+  const start = performance.now();
+  const update = (now) => {
+    const t = Math.min((now - start) / duration, 1);
+    const ease = 1 - Math.pow(1 - t, 3);
+    el.textContent = (target * ease).toFixed(decimals);
+    if (t < 1) requestAnimationFrame(update);
+  };
+  requestAnimationFrame(update);
+}
+
+// ── Build metric cards ──
+function buildMetrics(data) {
+  const m = data.metrics;
+  const meta = data.metadata;
+  const improvement = ((1 - m.pinn_h_rmse / m.ekf_h_rmse) * 100);
+
+  const cards = [
+    { label: 'Apogee', value: meta.apogee_m, unit: 'm', decimals: 0, cls: '' },
+    { label: 'Max Velocity', value: meta.max_velocity_ms, unit: 'm/s', decimals: 1, cls: '' },
+    { label: 'PINN RMSE', value: m.pinn_h_rmse, unit: 'm', decimals: 2, cls: 'highlight' },
+    { label: 'EKF RMSE', value: m.ekf_h_rmse, unit: 'm', decimals: 2, cls: 'amber' },
+    { label: 'Improvement', value: improvement, unit: '%', decimals: 1, cls: improvement > 0 ? 'highlight' : 'amber' },
+  ];
+
+  const row = document.getElementById('metricsRow');
+  cards.forEach((c, i) => {
+    const card = document.createElement('div');
+    card.className = `panel metric-card ${c.cls}`;
+    card.style.cssText = `--i:${i}; animation-delay: ${0.15 + i * 0.06}s;`;
+    card.innerHTML = `
+      <div class="label">${c.label}</div>
+      <div class="value"><span class="counter" data-target="${c.value}" data-dec="${c.decimals}">0</span><span class="unit">${c.unit}</span></div>
+    `;
+    row.appendChild(card);
+  });
+
+  // Animate counters after a brief delay
+  setTimeout(() => {
+    document.querySelectorAll('.counter').forEach(el => {
+      animateValue(el, parseFloat(el.dataset.target), parseInt(el.dataset.dec));
+    });
+  }, 600);
+}
+
+// ── Build altitude chart ──
+function buildAltChart(data) {
+  const ctx = document.getElementById('altChart').getContext('2d');
+
+  const truthData = subsample(zip(data.ground_truth.t, data.ground_truth.h), 600);
+  const pinnData = subsample(zip(data.pinn.t, data.pinn.h), 600);
+  const ekfData = subsample(zip(data.ekf.t, data.ekf.h), 600);
+  const baroData = subsample(zip(data.sensors.baro_t, data.sensors.baro_alt), 400);
+  const gpsData = zip(data.sensors.gps_t, data.sensors.gps_alt);
+
+  // Find burn end time (where thrust curve data stops producing thrust)
+  const gt = data.ground_truth;
+  let burnEnd = 0;
+  // Estimate from the velocity peak or from metadata
+  for (let i = 1; i < gt.a.length; i++) {
+    if (gt.a[i] < -5 && gt.a[i - 1] > 0) { burnEnd = gt.t[i]; break; }
+  }
+
+  // Find apogee
+  const apIdx = gt.h.indexOf(Math.max(...gt.h));
+  const apogeeTime = gt.t[apIdx];
+  const apogeeAlt = gt.h[apIdx];
+
+  document.getElementById('altSubtitle').textContent =
+    `Apogee: ${apogeeAlt.toFixed(0)}m at T+${apogeeTime.toFixed(1)}s`;
+
+  const chart = new Chart(ctx, {
+    type: 'scatter',
+    data: {
+      datasets: [
+        {
+          label: 'Barometer',
+          data: baroData,
+          showLine: false,
+          pointRadius: 1.8,
+          pointBackgroundColor: COLORS.baroBlue,
+          pointBorderColor: 'transparent',
+          pointHoverRadius: 4,
+          pointHoverBackgroundColor: COLORS.baroBlueHover,
+          order: 5,
+        },
+        {
+          label: 'GPS',
+          data: gpsData,
+          showLine: false,
+          pointRadius: 3.5,
+          pointStyle: 'triangle',
+          pointBackgroundColor: COLORS.gpsOrange,
+          pointBorderColor: 'transparent',
+          pointHoverRadius: 6,
+          pointHoverBackgroundColor: COLORS.gpsOrangeHover,
+          order: 4,
+        },
+        {
+          label: 'Ground Truth',
+          data: truthData,
+          showLine: true,
+          borderColor: COLORS.truth,
+          borderWidth: 1.3,
+          borderDash: [6, 4],
+          pointRadius: 0,
+          tension: 0.1,
+          order: 3,
+        },
+        {
+          label: 'EKF Estimate',
+          data: ekfData,
+          showLine: true,
+          borderColor: COLORS.amber,
+          borderWidth: 1.8,
+          pointRadius: 0,
+          tension: 0.1,
+          order: 2,
+        },
+        {
+          label: 'PINN Estimate',
+          data: pinnData,
+          showLine: true,
+          borderColor: COLORS.cyan,
+          borderWidth: 2.2,
+          pointRadius: 0,
+          tension: 0.1,
+          order: 1,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
+      scales: {
+        x: {
+          title: { display: true, text: 'TIME (s)', font: { size: 10, family: "'Share Tech Mono'" }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+          ticks: { maxTicksLimit: 12 },
+        },
+        y: {
+          title: { display: true, text: 'ALTITUDE (m)', font: { size: 10, family: "'Share Tech Mono'" }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+          beginAtZero: true,
+        },
+      },
+      plugins: {
+        tooltip: {
+          backgroundColor: '#12121e',
+          borderColor: '#2a2a3e',
+          borderWidth: 1,
+          titleFont: { family: "'Share Tech Mono'" },
+          bodyFont: { family: "'Share Tech Mono'", size: 11 },
+          callbacks: {
+            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(1)} m`,
+          },
+        },
+        annotation: burnEnd > 0 ? {
+          annotations: {
+            burnLine: {
+              type: 'line',
+              xMin: burnEnd, xMax: burnEnd,
+              borderColor: 'rgba(255, 51, 102, 0.3)',
+              borderWidth: 1,
+              borderDash: [4, 4],
+            }
+          }
+        } : undefined,
+      },
+    },
+    plugins: [{
+      // Custom plugin: draw apogee annotation
+      afterDraw(chart) {
+        const xScale = chart.scales.x;
+        const yScale = chart.scales.y;
+        const ctx = chart.ctx;
+        const xPx = xScale.getPixelForValue(apogeeTime);
+        const yPx = yScale.getPixelForValue(apogeeAlt);
+
+        // Crosshair at apogee
+        ctx.save();
+        ctx.strokeStyle = 'rgba(0, 232, 255, 0.3)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+
+        // Vertical line to apogee
+        ctx.beginPath();
+        ctx.moveTo(xPx, yScale.bottom);
+        ctx.lineTo(xPx, yPx + 8);
+        ctx.stroke();
+
+        // Horizontal line from apogee
+        ctx.beginPath();
+        ctx.moveTo(xScale.left, yPx);
+        ctx.lineTo(xPx - 8, yPx);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+
+        // Apogee dot
+        ctx.beginPath();
+        ctx.arc(xPx, yPx, 4, 0, Math.PI * 2);
+        ctx.fillStyle = COLORS.cyan;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0, 232, 255, 0.4)';
+        ctx.lineWidth = 6;
+        ctx.stroke();
+
+        // Label
+        ctx.font = "10px 'Share Tech Mono'";
+        ctx.fillStyle = COLORS.cyan;
+        ctx.textAlign = 'left';
+        ctx.fillText(`APOGEE ${apogeeAlt.toFixed(0)}m`, xPx + 10, yPx - 8);
+        ctx.fillStyle = '#5a5a6e';
+        ctx.fillText(`T+${apogeeTime.toFixed(1)}s`, xPx + 10, yPx + 6);
+
+        // Burn end marker
+        if (burnEnd > 0) {
+          const bxPx = xScale.getPixelForValue(burnEnd);
+          ctx.strokeStyle = 'rgba(255, 51, 102, 0.25)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bxPx, yScale.top);
+          ctx.lineTo(bxPx, yScale.bottom);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = "9px 'Share Tech Mono'";
+          ctx.fillStyle = 'rgba(255, 51, 102, 0.5)';
+          ctx.textAlign = 'center';
+          ctx.fillText('MECO', bxPx, yScale.top + 14);
+        }
+
+        ctx.restore();
+      }
+    }],
+  });
+
+  // Build custom legend
+  buildCustomLegend('altLegend', chart);
+  return chart;
+}
+
+// ── Build velocity chart ──
+function buildVelChart(data) {
+  const ctx = document.getElementById('velChart').getContext('2d');
+
+  return new Chart(ctx, {
+    type: 'scatter',
+    data: {
+      datasets: [
+        {
+          label: 'Ground Truth',
+          data: subsample(zip(data.ground_truth.t, data.ground_truth.v), 500),
+          showLine: true,
+          borderColor: COLORS.truth,
+          borderWidth: 1.3,
+          borderDash: [6, 4],
+          pointRadius: 0,
+          tension: 0.1,
+        },
+        {
+          label: 'EKF',
+          data: subsample(zip(data.ekf.t, data.ekf.v), 500),
+          showLine: true,
+          borderColor: COLORS.amber,
+          borderWidth: 1.5,
+          pointRadius: 0,
+          tension: 0.1,
+        },
+        {
+          label: 'PINN',
+          data: subsample(zip(data.pinn.t, data.pinn.v), 500),
+          showLine: true,
+          borderColor: COLORS.cyan,
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.1,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
+      scales: {
+        x: {
+          title: { display: true, text: 'TIME (s)', font: { size: 10 }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+        },
+        y: {
+          title: { display: true, text: 'VELOCITY (m/s)', font: { size: 10 }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+        },
+      },
+      plugins: {
+        tooltip: {
+          backgroundColor: '#12121e',
+          borderColor: '#2a2a3e',
+          borderWidth: 1,
+          callbacks: {
+            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(1)} m/s`,
+          },
+        },
+      },
+    },
+  });
+}
+
+// ── Build acceleration chart ──
+function buildAccelChart(data) {
+  const ctx = document.getElementById('accelChart').getContext('2d');
+
+  const accelDots = subsample(zip(data.sensors.accel_t, data.sensors.accel_a), 300);
+
+  return new Chart(ctx, {
+    type: 'scatter',
+    data: {
+      datasets: [
+        {
+          label: 'Accelerometer',
+          data: accelDots,
+          showLine: false,
+          pointRadius: 1.4,
+          pointBackgroundColor: COLORS.accelDots,
+          pointBorderColor: 'transparent',
+          order: 3,
+        },
+        {
+          label: 'Ground Truth',
+          data: subsample(zip(data.ground_truth.t, data.ground_truth.a), 500),
+          showLine: true,
+          borderColor: COLORS.truth,
+          borderWidth: 1.3,
+          borderDash: [6, 4],
+          pointRadius: 0,
+          tension: 0.1,
+          order: 2,
+        },
+        {
+          label: 'PINN',
+          data: subsample(zip(data.pinn.t, data.pinn.a), 500),
+          showLine: true,
+          borderColor: COLORS.cyan,
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.1,
+          order: 1,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
+      scales: {
+        x: {
+          title: { display: true, text: 'TIME (s)', font: { size: 10 }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+        },
+        y: {
+          title: { display: true, text: 'ACCEL (m/s²)', font: { size: 10 }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+        },
+      },
+      plugins: {
+        tooltip: {
+          backgroundColor: '#12121e',
+          borderColor: '#2a2a3e',
+          borderWidth: 1,
+          callbacks: {
+            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(2)} m/s²`,
+          },
+        },
+      },
+    },
+  });
+}
+
+// ── Build training loss chart ──
+function buildLossChart(data) {
+  const ctx = document.getElementById('lossChart').getContext('2d');
+  const h = data.training_history;
+
+  if (!h || !h.epochs || h.epochs.length === 0) {
+    ctx.font = "12px 'Share Tech Mono'";
+    ctx.fillStyle = '#5a5a6e';
+    ctx.textAlign = 'center';
+    ctx.fillText('No training data available', ctx.canvas.width / 2, 120);
+    return null;
+  }
+
+  const datasets = [
+    {
+      label: 'Total Loss',
+      data: zip(h.epochs, h.total_loss),
+      showLine: true,
+      borderColor: COLORS.lossTotal,
+      borderWidth: 1.8,
+      pointRadius: 0,
+      tension: 0.2,
+    },
+  ];
+
+  // Only add data/physics loss if they have non-zero values
+  if (h.data_loss && h.data_loss.some(v => v > 0)) {
+    datasets.push({
+      label: 'Data Loss',
+      data: zip(h.epochs, h.data_loss),
+      showLine: true,
+      borderColor: COLORS.lossData,
+      borderWidth: 1.3,
+      pointRadius: 0,
+      borderDash: [4, 2],
+      tension: 0.2,
+    });
+  }
+  if (h.physics_loss && h.physics_loss.some(v => v > 0)) {
+    datasets.push({
+      label: 'Physics Loss',
+      data: zip(h.epochs, h.physics_loss),
+      showLine: true,
+      borderColor: COLORS.lossPhysics,
+      borderWidth: 1.3,
+      pointRadius: 0,
+      borderDash: [4, 2],
+      tension: 0.2,
+    });
+  }
+
+  return new Chart(ctx, {
+    type: 'scatter',
+    data: { datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
+      scales: {
+        x: {
+          title: { display: true, text: 'EPOCH', font: { size: 10 }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+        },
+        y: {
+          type: 'logarithmic',
+          title: { display: true, text: 'LOSS (log)', font: { size: 10 }, color: '#5a5a6e' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
+        },
+      },
+      plugins: {
+        tooltip: {
+          backgroundColor: '#12121e',
+          borderColor: '#2a2a3e',
+          borderWidth: 1,
+          callbacks: {
+            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toExponential(3)}`,
+          },
+        },
+      },
+    },
+  });
+}
+
+// ── Build flight info panel ──
+function buildFlightInfo(data) {
+  const meta = data.metadata;
+  const m = data.metrics;
+  const container = document.getElementById('flightInfo');
+
+  const items = [
+    ['Motor', meta.motor],
+    ['Dry Mass', `${meta.rocket_mass_kg} kg`],
+    ['Drag Coeff', meta.Cd],
+    ['Apogee', `${meta.apogee_m.toFixed(0)} m`],
+    ['Max Velocity', `${meta.max_velocity_ms.toFixed(1)} m/s`],
+    ['Flight Duration', `${meta.flight_duration_s.toFixed(1)} s`],
+    ['PINN Alt RMSE', `${m.pinn_h_rmse.toFixed(2)} m`],
+    ['EKF Alt RMSE', `${m.ekf_h_rmse.toFixed(2)} m`],
+    ['Baro Raw RMSE', `${m.baro_h_rmse.toFixed(2)} m`],
+    ['PINN Apogee Est', `${m.pinn_apogee_m.toFixed(0)} m`],
+  ];
+
+  container.innerHTML = `
+    <div class="info-header">Flight Parameters</div>
+    <div class="info-grid">
+      ${items.map(([label, value]) => `
+        <div class="info-item">
+          <span class="info-label">${label}</span>
+          <span class="info-value">${value}</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+// ── Custom interactive legend ──
+function buildCustomLegend(containerId, chart) {
+  const container = document.getElementById(containerId);
+  const dsMeta = [
+    { color: COLORS.baroBlue.replace('0.25', '0.7'), type: 'dots', label: 'Barometer' },
+    { color: COLORS.gpsOrange.replace('0.5', '0.9'), type: 'dots', label: 'GPS' },
+    { color: COLORS.truth, type: 'dashed', label: 'Ground Truth' },
+    { color: COLORS.amber, type: 'solid', label: 'EKF Estimate' },
+    { color: COLORS.cyan, type: 'solid', label: 'PINN Estimate' },
+  ];
+
+  dsMeta.forEach((ds, i) => {
+    const item = document.createElement('div');
+    item.className = 'legend-item';
+    const swatchCls = ds.type === 'dots' ? 'dots' : ds.type === 'dashed' ? 'dashed' : '';
+    item.innerHTML = `
+      <span class="legend-swatch ${swatchCls}" style="${ds.type === 'dots' ? 'background:' + ds.color : ds.type === 'dashed' ? 'color:' + ds.color : 'background:' + ds.color}"></span>
+      ${ds.label}
+    `;
+    item.addEventListener('click', () => {
+      const meta = chart.getDatasetMeta(i);
+      meta.hidden = !meta.hidden;
+      item.classList.toggle('inactive', meta.hidden);
+      chart.update();
+    });
+    container.appendChild(item);
+  });
+}
+
+// ── Main ──
+async function init() {
+  try {
+    // Try loading from relative path (when served from project root)
+    let resp = await fetch('data/flight_results.json');
+    if (!resp.ok) {
+      // Try from viz/ subdirectory (when served from viz/)
+      resp = await fetch('../data/flight_results.json');
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const data = await resp.json();
+
+    buildMetrics(data);
+    buildAltChart(data);
+    buildVelChart(data);
+    buildAccelChart(data);
+    buildLossChart(data);
+    buildFlightInfo(data);
+
+    // Reveal app
+    document.getElementById('app').style.visibility = 'visible';
+    setTimeout(() => {
+      document.getElementById('loadingScreen').classList.add('hidden');
+    }, 300);
+
+  } catch (err) {
+    const ls = document.getElementById('loadingScreen');
+    ls.innerHTML = `
+      <div style="text-align:center; max-width: 500px; padding: 2rem;">
+        <p style="font-family: var(--font-mono); font-size: 0.8rem; color: var(--cyan-dim); letter-spacing: 0.15em; margin-bottom: 1.5rem;">TELEMETRY DATA NOT FOUND</p>
+        <p style="font-family: var(--font-body); font-size: 0.9rem; color: var(--text-dim); line-height: 1.6;">
+          Run <code style="color: var(--cyan); background: rgba(0,232,255,0.1); padding: 0.2em 0.5em; border-radius: 3px;">python run.py</code>
+          from the project root to generate flight data, then serve this directory:
+        </p>
+        <p style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-dim); margin-top: 1rem;">
+          cd ares_app && python -m http.server 8080
+        </p>
+        <p style="font-family: var(--font-mono); font-size: 0.65rem; color: #333; margin-top: 2rem;">${err.message}</p>
+      </div>
+    `;
+  }
+}
+
+init();
+</script>
+</body>
+</html>

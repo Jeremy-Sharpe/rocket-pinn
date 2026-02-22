@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pt
+*.egg-info/
+dist/
+build/
+.env
+.venv/
+venv/
+node_modules/
+.DS_Store
+data/flight_results.json
+data/pinn_weights.pt
